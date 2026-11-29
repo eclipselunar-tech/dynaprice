@@ -2,6 +2,13 @@ document.addEventListener("DOMContentLoaded", () => {
     configurarNavegacao();
     configurarCaixaRapido();
     configurarFiltrosGraficos();
+    document.getElementById("ia-modo")?.addEventListener("change", (evento) => {
+        document.getElementById("ia-modo-aviso").hidden = evento.target.value !== "admin";
+        document.getElementById("ia-resultado").hidden = true;
+        document.getElementById("ia-decisao").hidden = true;
+        analiseAtualIA = null;
+        atualizarTexto("ia-mensagem", "Selecione um produto e execute uma nova análise.");
+    });
     carregarDashboard();
 });
 
@@ -1624,6 +1631,7 @@ async function carregarTelaIA() {
     try {
         const resposta = await buscarDados("/api/produtos");
         const produtos = obterLista(resposta, "produtos");
+        configurarPromocaoIA(produtos);
         const selecaoAnterior = seletor.value;
         seletor.replaceChildren();
         const inicial = document.createElement("option");
@@ -1668,9 +1676,16 @@ async function analisarProdutoIA() {
     botao.disabled = true;
     resultado.hidden = true;
     document.getElementById("ia-decisao").hidden = true;
+    const modo = document.getElementById("ia-modo");
+    if (modo) modo.disabled = true;
     mensagem.textContent = "Analisando produto...";
     try {
-        const dados = await enviarDados(`/api/ia/produtos/${id}/analisar`, "POST", {});
+        const dados = await enviarDados(`/api/ia/produtos/${id}/analisar`, "POST", {
+            modo_administrador: modo?.value === "admin"
+        });
+        const aviso = document.getElementById("ia-aviso-resultado");
+        aviso.textContent = dados.aviso || "";
+        aviso.hidden = !dados.aviso;
         atualizarTexto("ia-preco-atual", formatarPreco(dados.preco_atual));
         atualizarTexto("ia-preco-sugerido", formatarPreco(dados.preco_sugerido));
         atualizarTexto("ia-demanda", `${dados.demanda_prevista} unidade(s)`);
@@ -1686,6 +1701,7 @@ async function analisarProdutoIA() {
     } catch (erro) {
         mensagem.textContent = `Não foi possível analisar: ${erro.message}`;
     } finally {
+        if (modo) modo.disabled = false;
         botao.disabled = false;
     }
 }
@@ -1802,6 +1818,9 @@ function configurarDecisaoIA(dados) {
     rejeitar.disabled = !valido;
     if (!diferente) status.textContent = "Preço sugerido igual ao atual. Não há alteração para aprovar.";
 
+    if (!valido) {
+        status.textContent = "Análise sem registro: somente para consulta, sem aprovação ou rejeição.";
+    }
     aprovar.onclick = () => decidirPrecoIA("aprovar");
     rejeitar.onclick = () => decidirPrecoIA("rejeitar");
 }
@@ -1809,6 +1828,7 @@ function configurarDecisaoIA(dados) {
 async function decidirPrecoIA(acao) {
     if (!analiseAtualIA) return;
     const id = Number(analiseAtualIA.id_analise);
+    if (!Number.isInteger(id) || id <= 0) return;
     const aprovar = document.getElementById("ia-aprovar");
     const rejeitar = document.getElementById("ia-rejeitar");
     const status = document.getElementById("ia-decisao-status");
@@ -2081,4 +2101,82 @@ function dpAviso(opcoes) {
 
 function dpConfirmar(opcoes) {
     return dpAbrirDialogo({ ...opcoes, confirmar: true });
+}
+
+// Avaliação consultiva de promoções.
+function configurarPromocaoIA(produtos) {
+    const form = document.getElementById("promo-form");
+    if (!form) return;
+    const produto = document.getElementById("promo-produto");
+    const botao = document.getElementById("promo-avaliar");
+    const anterior = produto.value;
+    produto.replaceChildren(new Option("Selecione um produto", ""));
+    produtos.forEach(p => produto.add(new Option(`${p.nome} — ${formatarPreco(p.preco_atual)}`, String(p.id_produto))));
+    if (produtos.some(p => String(p.id_produto) === anterior)) produto.value = anterior;
+    botao.disabled = !produtos.length || form.dataset.ocupado === "1";
+    if (form.dataset.configurado) return;
+    form.dataset.configurado = "1";
+    form.addEventListener("input", () => {
+        atualizarTexto("promo-desconto-valor", `${document.getElementById("promo-desconto").value}%`);
+        atualizarTexto("promo-dias-valor", `${document.getElementById("promo-dias").value} dias`);
+        document.getElementById("promo-resultado").hidden = true;
+        atualizarTexto("promo-mensagem", "");
+    });
+    form.addEventListener("submit", avaliarPromocaoIA);
+}
+
+async function avaliarPromocaoIA(evento) {
+    evento.preventDefault();
+    const form = evento.currentTarget;
+    if (form.dataset.ocupado === "1") return;
+    const id = Number(document.getElementById("promo-produto").value);
+    if (!Number.isInteger(id) || id <= 0) return;
+    const dados = {
+        desconto_percentual: Number(document.getElementById("promo-desconto").value),
+        dias: Number(document.getElementById("promo-dias").value),
+        modo_administrador: document.getElementById("promo-modo").value === "admin"
+    };
+    const resultado = document.getElementById("promo-resultado");
+    resultado.hidden = true;
+    form.dataset.ocupado = "1";
+    const controles = [...form.querySelectorAll("input, select, button")];
+    controles.forEach(c => c.disabled = true);
+    atualizarTexto("promo-mensagem", "Avaliando promoção...");
+    try {
+        const r = await enviarDados(`/api/ia/produtos/${id}/promocao`, "POST", dados);
+        atualizarTexto("promo-veredito", r.veredito || "Sem parecer");
+        document.getElementById("promo-veredito").dataset.veredito = r.veredito || "";
+        atualizarTexto("promo-contexto", `${r.nome} · ${r.desconto_percentual}% de desconto · ${r.dias} dias`);
+        const aviso = document.getElementById("promo-aviso");
+        aviso.textContent = r.aviso || "";
+        aviso.hidden = !r.aviso;
+        const cobertura = r.cobertura_estoque_dias;
+        const campos = [
+            ["Preço atual", r.preco_atual, formatarPreco],
+            ["Preço promocional", r.preco_promocional, formatarPreco],
+            ["Demanda sem promoção", r.demanda_sem_promocao, v => `${v} un.`],
+            ["Demanda com promoção", r.demanda_com_promocao, v => `${v} un.`],
+            ["Faturamento sem promoção", r.receita_sem, formatarPreco],
+            ["Faturamento com promoção", r.receita_com, formatarPreco],
+            ["Variação de faturamento", r.variacao_receita_percentual, v => `${v}%`],
+            ["Cobertura do estoque", cobertura, v => `${v} dias`],
+            ["Risco de falta de estoque", cobertura, v => v < r.dias ? "Estoque pode acabar antes do fim" : "Cobertura suficiente estimada"],
+            ["Elasticidade estimada", r.elasticidade_estimada, v => String(v)]
+        ];
+        const painel = document.getElementById("promo-indicadores");
+        painel.replaceChildren();
+        campos.forEach(([rotulo, valor, formatar]) => {
+            const item = criarElemento("div");
+            item.append(criarElemento("small", "", rotulo), criarElemento("strong", "", valor == null ? "Dados insuficientes" : formatar(valor)));
+            painel.appendChild(item);
+        });
+        atualizarTexto("promo-motivo", r.motivo || "Sem justificativa.");
+        atualizarTexto("promo-mensagem", "Avaliação concluída.");
+        resultado.hidden = false;
+    } catch (erro) {
+        atualizarTexto("promo-mensagem", `Erro: ${erro.message}`);
+    } finally {
+        delete form.dataset.ocupado;
+        controles.forEach(c => c.disabled = false);
+    }
 }
