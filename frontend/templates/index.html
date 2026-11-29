@@ -616,6 +616,14 @@
      <p>
       Selecione um produto para consultar a recomendação da IA.
      </p>
+     <div class="ia-modo">
+      <label for="ia-modo">Modo de análise</label>
+      <select id="ia-modo">
+       <option value="normal">Modo normal</option>
+       <option value="admin">Modo administrador</option>
+      </select>
+      <p id="ia-modo-aviso" class="ia-aviso-admin" hidden>Permite estimativas com histórico reduzido. Estimativas sem registro não podem ser aprovadas.</p>
+     </div>
      <label for="ia-produto">
       Produto
      </label>
@@ -632,6 +640,7 @@
      <p aria-live="polite" id="ia-mensagem" role="status">
      </p>
      <div hidden="" id="ia-resultado">
+       <p id="ia-aviso-resultado" class="ia-aviso-admin" role="status" hidden></p>
       <h3>
        Resultado da análise
       </h3>
@@ -711,6 +720,26 @@
        </small>
       </p>
      </div>
+    </article>
+    <article class="panel ia-painel ia-promocao">
+      <h3>Avaliação de promoções</h3>
+      <p>Simule descontos antes de aplicá-los. A avaliação não altera preços nem estoque.</p>
+      <form id="promo-form" class="promo-form">
+        <label>Modo de análise<select id="promo-modo"><option value="normal">Modo normal</option><option value="admin">Modo administrador</option></select></label>
+        <label>Produto<select id="promo-produto" required><option value="">Selecione um produto</option></select></label>
+        <label>Desconto: <output id="promo-desconto-valor">10%</output><input id="promo-desconto" type="range" min="1" max="50" step="1" value="10"></label>
+        <label>Duração: <output id="promo-dias-valor">7 dias</output><input id="promo-dias" type="range" min="1" max="30" step="1" value="7"></label>
+        <button id="promo-avaliar" class="primary-button" type="submit" disabled>Avaliar promoção com IA</button>
+      </form>
+      <p id="promo-mensagem" role="status" aria-live="polite"></p>
+      <div id="promo-resultado" hidden>
+        <h3 id="promo-veredito" class="promo-veredito"></h3>
+        <p id="promo-contexto"></p>
+        <p id="promo-aviso" class="promo-aviso" hidden></p>
+        <div class="ia-indicadores" id="promo-indicadores"></div>
+        <h3>Justificativa</h3><p id="promo-motivo"></p>
+        <small>Faturamento estimado não representa lucro. Nenhuma promoção foi aplicada.</small>
+      </div>
     </article>
     <article class="panel ia-historico-painel">
      <div class="ia-historico-cabecalho">
