@@ -73,14 +73,21 @@ def retreinar_modelo(caminho_banco=None, mostrar: bool = True) -> dict:
     return pacote
 
 
-def recalcular_preco(produto_id: int, caminho_banco=None) -> dict:
+def recalcular_preco(produto_id: int, caminho_banco=None, modo_administrador: bool = False) -> dict:
     """
     Analisa um produto, sugere um preço e registra a análise em analises_ia.
 
     Parâmetros:
-        produto_id    -> id_produto da tabela produtos
-        caminho_banco -> (opcional) caminho do arquivo .db. Se não for informado,
-                         usa a variável de ambiente DYNAPRICE_BANCO ou o padrão do config.py.
+        produto_id         -> id_produto da tabela produtos
+        caminho_banco      -> (opcional) caminho do arquivo .db. Se não for informado,
+                              usa a variável de ambiente DYNAPRICE_BANCO ou o padrão do config.py.
+        modo_administrador -> (opcional, padrão False) True = mostra uma estimativa mesmo
+                              com poucos dias de vendas (mínimo de 1 dia). Quem decide se o
+                              usuário é administrador é a aplicação principal. Nesse caso o
+                              resultado ganha as chaves "modo_administrador" e "aviso"; quando
+                              a base é pequena, a confiança é 0.1 e a análise NÃO é gravada
+                              (id_analise = None), para não poder ser aprovada.
+                              Com False, o comportamento é exatamente o de sempre.
 
     Devolve um dicionário, por exemplo:
         {"produto_id": 4, "preco_atual": 10.49, "preco_sugerido": 11.09,
@@ -121,23 +128,33 @@ def recalcular_preco(produto_id: int, caminho_banco=None) -> dict:
 
         # ---- 3 e 4. Modelo + recomendação ----
         pacote = _obter_modelo(caminho_banco)
-        resultado = recomendar_preco(pacote, produto, historico)
+        resultado = recomendar_preco(pacote, produto, historico, modo_administrador=bool(modo_administrador))
 
         # ---- 5. Registrar ----
-        id_analise = registrar_analise(con, resultado, descricao_do_modelo(pacote))
+        # Estimativa de base pequena do modo administrador (aviso preenchido) NÃO é gravada:
+        # é só para visualização e não pode ser aprovada. No modo normal o aviso é sempre None.
+        if resultado["aviso"] is None:
+            id_analise = registrar_analise(con, resultado, descricao_do_modelo(pacote))
+        else:
+            id_analise = None
     finally:
         con.close()
 
     # ---- 6. Devolver só tipos "comuns" do Python (o jsonify do Flask não aceita tipos do numpy) ----
-    return {
+    retorno = {
         "produto_id": int(resultado["produto_id"]),
         "preco_atual": float(resultado["preco_atual"]),
         "preco_sugerido": float(resultado["preco_sugerido"]),
         "demanda_prevista": int(resultado["demanda_prevista"]),
         "confianca": float(resultado["confianca"]),
-        "id_analise": int(id_analise),
+        "id_analise": None if id_analise is None else int(id_analise),
         "situacao": str(resultado["situacao"]),
         "motivo": str(resultado["motivo"]),
         "variacao_percentual": float(resultado["variacao_percentual"]),
         "cobertura_dias": None if resultado["cobertura_dias"] is None else float(resultado["cobertura_dias"]),
     }
+    # As chaves extras só aparecem no modo administrador (o modo normal fica idêntico ao de antes).
+    if modo_administrador:
+        retorno["modo_administrador"] = True
+        retorno["aviso"] = resultado["aviso"]
+    return retorno

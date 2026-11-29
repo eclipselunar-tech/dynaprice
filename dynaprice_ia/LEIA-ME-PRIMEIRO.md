@@ -35,7 +35,7 @@ Ele **só sugere e registra** a análise na tabela `analises_ia`. **Não** alter
   com vendas de menos para treinar (menos de ~3 meses): o preço é **mantido**, com confiança baixa (0,1).
 - Funciona com as **duas versões** do banco do grupo (a nova, com cancelamento de vendas, e a antiga do GitHub).
 - Todas as regras (limite de 10%, faixas de 7 e 30 dias etc.) ficam em `dynaprice_ia/config.py`.
-- 60 testes automáticos (`python -m pytest -v`).
+- 73 testes automáticos (`python -m pytest -v`).
 
 ### Limitação principal
 O modelo prevê bem a **demanda**, mas percebe **pouco o efeito do preço** (no histórico o preço variou pouco e o
@@ -139,6 +139,29 @@ avaliacao = avaliar_promocao(id_produto, desconto_percentual=15, dias=7, caminho
 - ⚠️ É análise de **receita, não de lucro** (o banco não tem custo dos produtos), e foi validada com **dados simulados**.
 - Retorno, exemplos e a rota Flask sugerida (`POST /api/produtos/<id>/avaliar-promocao`) estão no `README.md`,
   seção "Promoções".
+
+---
+
+## 2c. Modo administrador (novo)
+
+Para o administrador **ver valores desde o 1º dia de vendas** (os demais usuários continuam com a regra normal
+de 30 dias). O módulo não conhece usuários: **a aplicação decide quem é administrador** e passa o parâmetro.
+
+```python
+admin = usuario_logado_e_administrador()   # regra da aplicação principal
+resultado = recalcular_preco(id_produto, caminho_banco=CAMINHO_BANCO, modo_administrador=admin)
+avaliacao = avaliar_promocao(id_produto, 15, 7, caminho_banco=CAMINHO_BANCO, modo_administrador=admin)
+```
+
+- Sem o parâmetro (ou `False`): **nada muda** em relação ao comportamento atual.
+- Com `True` e poucos dias: estimativa **indicativa**, confiança **0,1**, chaves extras `"modo_administrador": True`
+  e `"aviso"` (ex.: *"Base pequena: só 3 dia(s) de histórico... Valor apenas indicativo, não confiável."*).
+- Essa estimativa **não é gravada** em `analises_ia` (`id_analise = None`), então **não pode ser aprovada**:
+  o botão "Aprovar" do site já fica desativado sem `id_analise`.
+- Sem modelo treinado (banco recém-começado), usa a **média simples** dos dias disponíveis.
+- Na promoção, mostra só o cenário **sem** promoção (o efeito do desconto não é inventado).
+- Mínimos do modo admin: `MIN_DIAS_HISTORICO_ADMIN = 1` e `MIN_DIAS_COM_VENDA_ADMIN = 1` em `dynaprice_ia/config.py`.
+- Detalhes e exemplo de retorno: `README.md`, seção "Modo administrador".
 
 ---
 

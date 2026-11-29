@@ -31,7 +31,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from .config import MIN_DIAS_COM_VENDA, MIN_DIAS_HISTORICO, caminho_do_banco
+from .config import (MIN_DIAS_COM_VENDA, MIN_DIAS_COM_VENDA_ADMIN, MIN_DIAS_HISTORICO,
+                     MIN_DIAS_HISTORICO_ADMIN, caminho_do_banco)
 from .conexao import buscar_produto, buscar_vendas, conectar, data_ultima_venda
 from .elasticidade import estimar_elasticidade
 from .erros import ProdutoInativo, ProdutoNaoEncontrado
@@ -80,9 +81,15 @@ def _validar_dias(dias) -> int:
 # ---------------------------------------------------------------------------
 # Função principal
 # ---------------------------------------------------------------------------
-def avaliar_promocao(produto_id: int, desconto_percentual: float, dias: int, caminho_banco=None) -> dict:
+def avaliar_promocao(produto_id: int, desconto_percentual: float, dias: int, caminho_banco=None,
+                     modo_administrador: bool = False) -> dict:
     """
     Avalia uma promoção de `desconto_percentual`% durante `dias` dias para um produto.
+
+    modo_administrador (opcional, padrão False): True = com poucos dias de vendas, mostra
+    pelo menos o cenário SEM promoção (a partir de 1 dia), com veredito "arriscado".
+    O efeito do desconto continua exigindo histórico suficiente (não é inventado).
+    O resultado ganha as chaves "modo_administrador" e "aviso". Com False, nada muda.
 
     Devolve um dicionário pronto para jsonify, por exemplo:
         {"produto_id": 8, "nome": "Iogurte Morango 170g (SIMULADO)",
@@ -95,6 +102,18 @@ def avaliar_promocao(produto_id: int, desconto_percentual: float, dias: int, cam
     Erros: ProdutoNaoEncontrado, ProdutoInativo, BancoNaoEncontrado e ValueError
     (produto_id, desconto ou dias inválidos).
     """
+    resultado, aviso = _avaliar(produto_id, desconto_percentual, dias, caminho_banco,
+                                bool(modo_administrador))
+    # As chaves extras só aparecem no modo administrador (o modo normal fica idêntico ao de antes).
+    if modo_administrador:
+        resultado["modo_administrador"] = True
+        resultado["aviso"] = aviso
+    return resultado
+
+
+def _avaliar(produto_id, desconto_percentual, dias, caminho_banco, modo_administrador: bool):
+    """Faz a avaliação. Devolve (resultado, aviso); aviso só é preenchido no modo administrador."""
+    aviso = None
     produto_id = _validar_inteiro(produto_id, "produto_id")
     desconto = _validar_desconto(desconto_percentual)
     dias = _validar_dias(dias)
@@ -146,6 +165,22 @@ def avaliar_promocao(produto_id: int, desconto_percentual: float, dias: int, cam
     if dias_historico < MIN_DIAS_HISTORICO or dias_com_venda < MIN_DIAS_COM_VENDA or pacote is None:
         media = float(historico["quantidade"].mean()) if dias_historico else 0.0
         demanda_sem = media * dias
+        if modo_administrador:
+            # Modo administrador: mostra o cenário SEM promoção mesmo com poucos dias.
+            # O efeito do desconto NÃO é estimado (precisa de histórico e variação de preço).
+            base = f"Base pequena: só {dias_historico} dia(s) de histórico ({dias_com_venda} com venda)."
+            if dias_historico < MIN_DIAS_HISTORICO_ADMIN or dias_com_venda < MIN_DIAS_COM_VENDA_ADMIN:
+                aviso = base + " Não há dados para estimar."
+            else:
+                if pacote is not None:
+                    preco_medio = float(historico["preco"].mean())
+                    preco_relativo = preco_atual / preco_medio if preco_medio > 0 else 1.0
+                    demanda_sem = prever_demanda(pacote, historico, preco_relativo, dias=dias)
+                    fonte = "modelo, com as médias dos dias disponíveis"
+                else:
+                    fonte = "média simples dos dias disponíveis (ainda não há modelo treinado)"
+                aviso = (f"{base} Cenário sem promoção estimado por {fonte}; o efeito do desconto "
+                         "não pode ser medido com tão poucos dias. Valor apenas indicativo, não confiável.")
         if pacote is None:
             causa = "O banco ainda não tem vendas suficientes para treinar o modelo."
         else:
@@ -156,7 +191,7 @@ def avaliar_promocao(produto_id: int, desconto_percentual: float, dias: int, cam
             receita_sem=round(min(demanda_sem, estoque) * preco_atual, 2),
             motivo=f"{causa} Não dá para prever o efeito da promoção com segurança. {avisos}",
         )
-        return _tipos_python(resultado)
+        return _tipos_python(resultado), aviso
 
     # ---- Demanda sem promoção (modelo existente) ----
     preco_medio = float(historico["preco"].mean())
@@ -172,7 +207,7 @@ def avaliar_promocao(produto_id: int, desconto_percentual: float, dias: int, cam
 
     if not estimativa["confiavel"]:
         resultado["motivo"] = f"{estimativa['motivo']} {avisos}"
-        return _tipos_python(resultado)
+        return _tipos_python(resultado), aviso
 
     demanda_com = demanda_sem * fator_preco ** estimativa["elasticidade"]
     unidades_com = min(demanda_com, estoque)
@@ -216,7 +251,7 @@ def avaliar_promocao(produto_id: int, desconto_percentual: float, dias: int, cam
         veredito, explicacao = VALE, "A receita sobe e o estoque aguenta a promoção inteira."
 
     resultado.update(veredito=veredito, motivo=f"{resumo} {explicacao} {avisos}")
-    return _tipos_python(resultado)
+    return _tipos_python(resultado), aviso
 
 
 def _tipos_python(resultado: dict) -> dict:

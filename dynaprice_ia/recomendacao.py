@@ -29,7 +29,8 @@ import pandas as pd
 
 from .config import (CONFIANCA_POUCO_HISTORICO, COBERTURA_MAXIMA_DIAS,
                      COBERTURA_MINIMA_DIAS, HORIZONTE_DIAS, LIMITE_VARIACAO_PRECO,
-                     MIN_DIAS_COM_VENDA, MIN_DIAS_HISTORICO)
+                     MIN_DIAS_COM_VENDA, MIN_DIAS_COM_VENDA_ADMIN, MIN_DIAS_HISTORICO,
+                     MIN_DIAS_HISTORICO_ADMIN)
 from .modelo import prever_demanda
 
 # Códigos de situação devolvidos (ajudam o Seven a mostrar a mensagem certa)
@@ -99,14 +100,20 @@ def esta_em_promocao(preco_relativo: float) -> int:
     return 1 if preco_relativo <= 0.90 else 0
 
 
-def recomendar_preco(pacote: dict | None, produto: dict, historico_produto: pd.DataFrame) -> dict:
+def recomendar_preco(pacote: dict | None, produto: dict, historico_produto: pd.DataFrame,
+                     modo_administrador: bool = False) -> dict:
     """
     Calcula o preço sugerido para UM produto.
 
-    pacote            -> modelo treinado (modelo.carregar_ou_treinar), ou None se
-                         o banco ainda não tem dados para treinar (preço é mantido)
-    produto           -> dados do produto (conexao.buscar_produto)
-    historico_produto -> linhas "produto x dia" desse produto (preparacao.montar_tabela_diaria)
+    pacote             -> modelo treinado (modelo.carregar_ou_treinar), ou None se
+                          o banco ainda não tem dados para treinar (preço é mantido)
+    produto            -> dados do produto (conexao.buscar_produto)
+    historico_produto  -> linhas "produto x dia" desse produto (preparacao.montar_tabela_diaria)
+    modo_administrador -> True = mostra uma estimativa mesmo com poucos dias (ver
+                          _estimativa_administrador). False (padrão) = regra normal.
+
+    O dicionário devolvido tem a chave interna "aviso": None no modo normal; no modo
+    administrador com base pequena, um texto avisando que o valor não é confiável.
     """
     preco_atual = float(produto["preco_atual"])
     estoque = int(produto["estoque_atual"])
@@ -126,12 +133,20 @@ def recomendar_preco(pacote: dict | None, produto: dict, historico_produto: pd.D
         "promocao": 0,
         "sazonalidade": calcular_sazonalidade(historico_produto),
         "estoque_atual": estoque,
+        "aviso": None,
     }
 
     dias_com_venda = int((historico_produto["quantidade"] > 0).sum()) if dias_historico else 0
+    base_pequena = (dias_historico < MIN_DIAS_HISTORICO or dias_com_venda < MIN_DIAS_COM_VENDA
+                    or pacote is None)
+
+    # ---- Modo administrador com base pequena: estimativa indicativa (não confiável) ----
+    if base_pequena and modo_administrador:
+        return _estimativa_administrador(pacote, historico_produto, resultado,
+                                         dias_historico, dias_com_venda)
 
     # ---- Caso 1: pouco histórico (do produto ou do banco todo) -> não arrisca, mantém o preço ----
-    if dias_historico < MIN_DIAS_HISTORICO or dias_com_venda < MIN_DIAS_COM_VENDA or pacote is None:
+    if base_pequena:
         media = float(historico_produto["quantidade"].mean()) if dias_historico else 0.0
         if dias_historico < MIN_DIAS_HISTORICO:
             motivo = f"Só {dias_historico} dia(s) de histórico (mínimo {MIN_DIAS_HISTORICO})."
@@ -152,7 +167,6 @@ def recomendar_preco(pacote: dict | None, produto: dict, historico_produto: pd.D
     preco_medio = float(historico_produto["preco"].mean())
     preco_relativo = preco_atual / preco_medio if preco_medio > 0 else 1.0
     demanda_7d = prever_demanda(pacote, historico_produto, preco_relativo)
-    demanda_diaria = demanda_7d / HORIZONTE_DIAS
     confianca = calcular_confianca(pacote, int(produto["id_produto"]))
 
     resultado.update(
@@ -161,6 +175,17 @@ def recomendar_preco(pacote: dict | None, produto: dict, historico_produto: pd.D
         preco_relativo=round(preco_relativo, 3),
         promocao=esta_em_promocao(preco_relativo),
     )
+    return _aplicar_regra_de_estoque(resultado, demanda_7d)
+
+
+def _aplicar_regra_de_estoque(resultado: dict, demanda_7d: float) -> dict:
+    """
+    Casos 2 e 3 da regra de preço (usados pelo modo normal e pelo modo administrador):
+    sem estoque -> mantém; senão, regra de cobertura com limite de ±10% e arredondamento.
+    """
+    preco_atual = resultado["preco_atual"]
+    estoque = resultado["estoque_atual"]
+    demanda_diaria = demanda_7d / HORIZONTE_DIAS
 
     # ---- Caso 2: sem estoque -> mantém (não adianta mexer no preço do que não está à venda) ----
     if estoque == 0:
@@ -204,3 +229,44 @@ def recomendar_preco(pacote: dict | None, produto: dict, historico_produto: pd.D
         motivo=motivos[situacao],
     )
     return resultado
+
+
+def _estimativa_administrador(pacote: dict | None, historico_produto: pd.DataFrame, resultado: dict,
+                              dias_historico: int, dias_com_venda: int) -> dict:
+    """
+    MODO ADMINISTRADOR, só quando o produto NÃO atinge os mínimos normais.
+
+    - Abaixo até dos mínimos do admin (ex.: produto sem nenhuma venda): mantém o preço.
+    - Com modelo treinado: usa o modelo, com as médias calculadas sobre os dias que
+      existirem (ex.: com 3 dias, a "média de 7 dias" é a média desses 3).
+    - Sem modelo (banco com poucas vendas no total): média simples dos dias disponíveis x 7.
+    Depois aplica a mesma regra de estoque e o mesmo limite de ±10% do modo normal.
+    A confiança fica sempre baixa (CONFIANCA_POUCO_HISTORICO) e o "aviso" explica o porquê.
+    """
+    base = f"Base pequena: só {dias_historico} dia(s) de histórico ({dias_com_venda} com venda)."
+    if dias_historico < MIN_DIAS_HISTORICO_ADMIN or dias_com_venda < MIN_DIAS_COM_VENDA_ADMIN:
+        resultado.update(
+            situacao=POUCO_HISTORICO,
+            motivo="Sem vendas suficientes nem para o modo administrador. Preço mantido.",
+            aviso=base + " Não há dados para estimar.",
+        )
+        return resultado
+
+    preco_atual = resultado["preco_atual"]
+    preco_medio = float(historico_produto["preco"].mean())
+    preco_relativo = preco_atual / preco_medio if preco_medio > 0 else 1.0
+    if pacote is not None:
+        demanda_7d = prever_demanda(pacote, historico_produto, preco_relativo)
+        fonte = "modelo, com as médias dos dias disponíveis"
+    else:
+        demanda_7d = float(historico_produto["quantidade"].mean()) * HORIZONTE_DIAS
+        fonte = "média simples dos dias disponíveis (ainda não há modelo treinado)"
+
+    resultado.update(
+        demanda_prevista=int(round(demanda_7d)),
+        confianca=CONFIANCA_POUCO_HISTORICO,
+        preco_relativo=round(preco_relativo, 3),
+        promocao=esta_em_promocao(preco_relativo),
+        aviso=f"{base} Previsão por {fonte}. Valor apenas indicativo, não confiável.",
+    )
+    return _aplicar_regra_de_estoque(resultado, demanda_7d)

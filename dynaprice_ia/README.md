@@ -26,8 +26,9 @@ aplicação principal, depois que o usuário aprovar a sugestão.
 9. [Trocar para o banco real e re-treinar](#trocar-para-o-banco-real)
 10. [Testes](#testes)
 11. [Promoções: avaliar_promocao](#promoções-avaliar_promocao)
-12. [Limitações](#limitações)
-13. [Observações para o grupo](#observações-para-o-grupo)
+12. [Modo administrador](#modo-administrador)
+13. [Limitações](#limitações)
+14. [Observações para o grupo](#observações-para-o-grupo)
 
 ---
 
@@ -305,8 +306,9 @@ São necessários uns **3 meses de vendas** para o primeiro treino (antes disso,
 python -m pytest -v
 ```
 
-60 testes (29 do recálculo de preço em `tests/test_dynaprice_ia.py` e 31 das promoções em
-`tests/test_promocao.py`). Os do recálculo cobrem: erros (produto inexistente, inativo, banco inexistente, id inválido), pouco histórico,
+73 testes (29 do recálculo de preço em `tests/test_dynaprice_ia.py`, 31 das promoções em
+`tests/test_promocao.py` e 13 do modo administrador em `tests/test_modo_administrador.py`).
+Os do recálculo cobrem: erros (produto inexistente, inativo, banco inexistente, id inválido), pouco histórico,
 banco recém-começado, formato do retorno (inclusive conversão para JSON), limite de ±10%, arredondamento,
 estoque zero, gravação em `analises_ia`, garantia de que `preco_atual`/`historico_precos`/etiquetas **não**
 mudam, chaves estrangeiras e compatibilidade com o banco antigo. Os testes usam **cópias temporárias** do banco
@@ -419,6 +421,55 @@ Corpo da requisição: `{"desconto_percentual": 15, "dias": 7}`.
   "arriscado".
 - Não considera efeitos como clientes **antecipando compras** (vendem mais na promoção e menos depois) nem
   o impacto em **outros produtos**.
+
+## Modo administrador
+
+Enquanto o banco real tem poucos dias de vendas, o módulo responde "pouco histórico" e mantém o preço
+(mínimos: 30 dias de histórico e 10 dias com venda, além de uns 3 meses de vendas para treinar o modelo).
+Para quem **administra** o sistema poder **ver** valores desde o 1º dia, `recalcular_preco` e
+`avaliar_promocao` aceitam o parâmetro opcional **`modo_administrador`**:
+
+```python
+from dynaprice_ia import recalcular_preco, avaliar_promocao
+
+# A aplicação principal decide quem é administrador; o módulo não conhece usuários.
+admin = usuario_logado_e_administrador()
+
+resultado = recalcular_preco(id_produto, caminho_banco=CAMINHO_BANCO, modo_administrador=admin)
+avaliacao = avaliar_promocao(id_produto, 15, 7, caminho_banco=CAMINHO_BANCO, modo_administrador=admin)
+```
+
+| | Sem o parâmetro / `False` | `modo_administrador=True` |
+|---|---|---|
+| Comportamento | **exatamente o de antes** (mesmas chaves, mesmos valores) | igual ao normal quando o produto já atinge os mínimos |
+| Mínimo de histórico | 30 dias e 10 com venda | **1 dia** e 1 com venda (`MIN_DIAS_HISTORICO_ADMIN`, `MIN_DIAS_COM_VENDA_ADMIN` no `config.py`) |
+| Base pequena | preço mantido (`POUCO_HISTORICO`) | **estimativa indicativa**: com modelo treinado, usa o modelo com as médias dos dias disponíveis; sem modelo, **média simples** dos dias × 7. Aplica a mesma regra de estoque e o limite de ±10% |
+| Confiança na base pequena | 0,1 | 0,1 |
+| Grava em `analises_ia`? | sim | **não**, quando a base é pequena (`id_analise = None`), para a estimativa não poder ser aprovada |
+| Chaves extras | nenhuma | `"modo_administrador": True` e `"aviso"` (texto quando a base é pequena; `None` quando não é) |
+
+Exemplo de retorno (base pequena):
+```python
+{
+    "produto_id": 13, "preco_atual": 4.89, "preco_sugerido": 4.89, "demanda_prevista": 50,
+    "confianca": 0.1, "id_analise": None, "situacao": "MANTER", "motivo": "Estoque cobre 19.5 dias: ...",
+    "variacao_percentual": 0.0, "cobertura_dias": 19.5,
+    "modo_administrador": True,
+    "aviso": "Base pequena: só 10 dia(s) de histórico (10 com venda). Previsão por modelo, com as "
+             "médias dos dias disponíveis. Valor apenas indicativo, não confiável."
+}
+```
+
+**Médias de 7 e 28 dias com pouco histórico:** na previsão, cada média usa os dias que existirem
+(com 3 dias, a "média de 7 dias" é a média desses 3). O treino do modelo continua exigindo as janelas completas.
+
+**Promoções no modo administrador:** mostra só o **cenário sem promoção** (demanda e receita), com veredito
+`"arriscado"`. O efeito do desconto **não é inventado**: ele continua exigindo histórico e variação de preço.
+Produto sem nenhuma venda continua sem estimativa (o `aviso` diz "Não há dados para estimar").
+Produto inativo continua dando `ProdutoInativo`.
+
+**Sugestão para o Seven no site:** quando houver `aviso`, mostrar o texto em destaque; o botão "Aprovar" já fica
+desativado porque `id_analise` vem `None`.
 
 ## Limitações
 

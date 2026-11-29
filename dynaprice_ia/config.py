@@ -65,3 +65,13 @@ COBERTURA_MAXIMA_DIAS = 30   # acima disso: estoque parado    -> preço DESCE
 
 # Confiança usada quando o produto tem pouco histórico (preço não muda).
 CONFIANCA_POUCO_HISTORICO = 0.1
+
+# ---------------------------------------------------------------------------
+# MODO ADMINISTRADOR (parâmetro modo_administrador=True)
+# ---------------------------------------------------------------------------
+# Para quem administra o sistema poder VER valores enquanto o banco real ainda tem
+# poucos dias de vendas. Só vale quando o produto NÃO atinge os mínimos normais
+# (MIN_DIAS_HISTORICO / MIN_DIAS_COM_VENDA). O resultado vem com confiança baixa
+# (CONFIANCA_POUCO_HISTORICO), um "aviso" de base pequena e NÃO é gravado em analises_ia.
+MIN_DIAS_HISTORICO_ADMIN = 1
+MIN_DIAS_COM_VENDA_ADMIN = 1
