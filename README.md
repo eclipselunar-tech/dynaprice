@@ -17,6 +17,7 @@
 - O arquivo requirements.txt deve estar presente.
 - Para encerrar o servidor, pressione Ctrl + C no terminal.
 - Nas próximas execuções, não será necessário recriar o ambiente virtual nem reinstalar as bibliotecas. Basta ativar o ambiente e iniciar o sistema novamente.
+- A pasta frontend está somente para meio de organização, ela não deve ser incluída dentro do vscode ou pode dar erro.
 
 **TERMOS DE USO**
 
