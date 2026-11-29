@@ -6,6 +6,7 @@ import json
 
 from dynaprice_ia import (
     recalcular_preco,
+    avaliar_promocao,
     ErroDynaPriceIA,
     ProdutoNaoEncontrado,
     ProdutoInativo
@@ -1318,10 +1319,17 @@ def processar_atualizacao_etiqueta(id_atualizacao):
 
 @app.route("/api/ia/produtos/<int:id_produto>/analisar", methods=["POST"])
 def analisar_preco_ia(id_produto):
+    dados = request.get_json(silent=True) if request.is_json else {}
+    if not isinstance(dados, dict):
+        return jsonify({"erro": "Envie um objeto JSON válido."}), 400
+    modo_administrador = dados.get("modo_administrador", False)
+    if not isinstance(modo_administrador, bool):
+        return jsonify({"erro": "modo_administrador deve ser booleano."}), 400
     try:
         resultado = recalcular_preco(
             id_produto,
-            caminho_banco=CAMINHO_BANCO
+            caminho_banco=CAMINHO_BANCO,
+            modo_administrador=modo_administrador
         )
 
         return jsonify(resultado), 200
@@ -1334,6 +1342,32 @@ def analisar_preco_ia(id_produto):
 
     except ErroDynaPriceIA as erro:
         app.logger.exception("Erro no módulo de IA")
+        return jsonify({"erro": str(erro)}), 500
+
+
+@app.route("/api/ia/produtos/<int:id_produto>/promocao", methods=["POST"])
+def avaliar_promocao_ia(id_produto):
+    dados = request.get_json(silent=True)
+    if not isinstance(dados, dict):
+        return jsonify({"erro": "Envie um objeto JSON válido."}), 400
+    modo = dados.get("modo_administrador", False)
+    if not isinstance(modo, bool):
+        return jsonify({"erro": "modo_administrador deve ser booleano."}), 400
+    try:
+        resultado = avaliar_promocao(
+            id_produto, desconto_percentual=dados.get("desconto_percentual"),
+            dias=dados.get("dias"), caminho_banco=CAMINHO_BANCO,
+            modo_administrador=modo
+        )
+        return jsonify(resultado), 200
+    except ProdutoNaoEncontrado as erro:
+        return jsonify({"erro": str(erro)}), 404
+    except ProdutoInativo as erro:
+        return jsonify({"erro": str(erro)}), 409
+    except ValueError as erro:
+        return jsonify({"erro": str(erro)}), 400
+    except ErroDynaPriceIA as erro:
+        app.logger.exception("Erro na avaliação de promoção")
         return jsonify({"erro": str(erro)}), 500
 
 
