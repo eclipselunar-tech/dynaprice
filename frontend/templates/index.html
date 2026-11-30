@@ -520,24 +520,29 @@
      </div>
     </article>
    </section>
-   <section class="page-view" hidden="" id="etiquetas-view">
-    <div class="section-heading">
-     <div>
-      <h2>
-       Etiquetas eletrônicas
-      </h2>
-      <p>
-       Acompanhe as atualizações pendentes.
-      </p>
-     </div>
-    </div>
-    <article class="panel">
-     <div id="etiquetas-lista">
-      <p class="loading">
-       Carregando etiquetas...
-      </p>
-     </div>
+   <section class="page-view" hidden id="etiquetas-view">
+    <div class="section-heading"><div><h2>Etiquetas eletrônicas</h2><p>Gerencie os dispositivos e envie preços com confirmação do ESP32.</p></div><button type="button" class="btn-secondary" id="etiquetas-recarregar">Atualizar lista</button></div>
+    <article class="panel etiquetas-painel">
+     <div class="panel-heading"><div><h2>LCD compartilhado</h2><p>Alterne produtos no mesmo ESP32. O preço do produto selecionado será acompanhado automaticamente, sem alterar a fila ou o banco.</p></div></div>
+     <form id="lcd-form"><div class="etiquetas-campos"><label class="form-field"><span>Produto a exibir</span><select class="form-input" id="lcd-produto" required><option value="">Selecione um produto</option></select></label></div><button class="btn-primary" type="submit">Exibir no LCD</button></form>
+     <p id="lcd-ultimo" class="data-details" aria-live="polite">Nenhum envio confirmado nesta sessão.</p>
+     <p id="lcd-monitoramento" class="data-details" role="status">Monitoramento inativo.</p>
+     <p id="lcd-mensagem" class="etiquetas-mensagem" role="status" aria-live="polite"></p>
     </article>
+    <div class="etiquetas-resumo"><article class="panel"><span>Cadastradas</span><strong id="etiquetas-total">—</strong></article><article class="panel"><span>Atualizações pendentes</span><strong id="etiquetas-total-fila">—</strong></article><article class="panel"><span>Com envio confirmado anteriormente</span><strong id="etiquetas-total-confirmadas">—</strong></article></div>
+    <article class="panel etiquetas-painel"><div class="panel-heading"><div><h2>Cadastrar etiqueta</h2><p>Vincule um LCD a um produto ativo.</p></div></div>
+     <form id="etiquetas-form"><div class="etiquetas-campos">
+      <label class="form-field"><span>Produto</span><select class="form-input" name="codigo_barras" id="etiquetas-produto" required><option value="">Selecione um produto</option></select></label>
+      <label class="form-field"><span>Identificador</span><input class="form-input" name="identificador" placeholder="Ex.: ETQ-001" required></label>
+      <label class="form-field"><span>Dispositivo</span><input class="form-input" name="dispositivo" value="ESP32" required></label>
+      <label class="form-field"><span>Display</span><input class="form-input" name="tipo_display" value="LCD 16x2" required></label>
+      <label class="form-field"><span>Comunicação do display</span><input class="form-input" name="comunicacao_display" value="I2C" required></label>
+     </div><button class="btn-primary" type="submit">Cadastrar etiqueta</button></form>
+     <p class="data-details">A porta serial e o identificador do dispositivo conectado são configurados no servidor Flask. O cadastro não confirma a comunicação.</p>
+    </article>
+    <p id="etiquetas-mensagem" class="etiquetas-mensagem" role="status" aria-live="polite"></p>
+    <article class="panel etiquetas-painel"><div class="panel-heading"><div><h2>Etiquetas cadastradas</h2><p>Histórico de envios por etiqueta; não indica o conteúdo atual do LCD compartilhado.</p></div></div><div id="etiquetas-cadastradas"></div></article>
+    <article class="panel etiquetas-painel"><div class="panel-heading"><div><h2>Fila de atualizações</h2><p>Envie primeiro a atualização mais antiga de cada etiqueta.</p></div></div><button type="button" class="btn-secondary" id="etiquetas-limpar-fila">Limpar fila</button><p id="fila-mensagem" class="etiquetas-mensagem" role="status" aria-live="polite"></p><div id="etiquetas-lista"></div></article>
    </section>
    <section class="page-view" hidden="" id="caixa-view">
     <div class="section-heading">
