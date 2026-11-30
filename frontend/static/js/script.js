@@ -1,5 +1,6 @@
 document.addEventListener("DOMContentLoaded", () => {
     configurarNavegacao();
+    configurarEtiquetas();
     configurarCaixaRapido();
     configurarFiltrosGraficos();
     document.getElementById("ia-modo")?.addEventListener("change", (evento) => {
@@ -127,7 +128,7 @@ async function enviarDados(url, metodo, dados) {
 
     if (!resposta.ok) {
         throw new Error(
-            resultado.erro || "Não foi possível concluir a operação."
+            resultado.erro || `Não foi possível concluir a operação (HTTP ${resposta.status}).`
         );
     }
 
@@ -278,6 +279,7 @@ function mostrarProdutos(produtos) {
 }
 
 async function carregarSecao(secao) {
+    if (secao === "etiquetas") return carregarEtiquetas();
     if (secao === "produtos") {
         await carregarProdutosCompletos();
         return;
@@ -2178,5 +2180,182 @@ async function avaliarPromocaoIA(evento) {
     } finally {
         delete form.dataset.ocupado;
         controles.forEach(c => c.disabled = false);
+    }
+}
+
+// Painel de etiquetas eletrônicas
+let etiquetasOcupado = false;
+function mensagemEtiquetas(texto, erro = false) {
+    for (const id of ["etiquetas-mensagem", "fila-mensagem"]) {
+        const el = document.getElementById(id);
+        el.textContent = texto;
+        el.classList.toggle("etiquetas-erro", erro);
+    }
+}
+function erroEtiquetas(erro) {
+    if (erro instanceof TypeError) return "Não foi possível conectar ao Flask. Confira se o servidor está rodando.";
+    return erro.message || "Falha inesperada. Tente novamente.";
+}
+function bloquearEtiquetas(bloquear) {
+    etiquetasOcupado = bloquear;
+    document.querySelectorAll("#etiquetas-view button, #etiquetas-form input, #etiquetas-form select, #lcd-produto").forEach(el => {
+        el.disabled = bloquear || el.dataset.bloqueado === "true";
+    });
+}
+function mostrarUltimoLCD(dados) {
+    const envio = dados?.ultimo_envio;
+    atualizarTexto("lcd-ultimo", envio ? `Último envio confirmado: ${envio.nome} · ${envio.preco} · ${envio.data_hora}` : "Nenhum envio confirmado nesta sessão, ou estado desconhecido.");
+}
+function configurarEtiquetas() {
+    let consultaLCD = false;
+    setInterval(async () => {
+        if (consultaLCD || etiquetasOcupado) return;
+        consultaLCD = true;
+        try {
+            const estado = await buscarDados("/api/etiquetas/lcd");
+            if (etiquetasOcupado) return;
+            mostrarUltimoLCD(estado);
+            const status = document.getElementById("lcd-monitoramento");
+            status.textContent = estado.erro_monitoramento || (estado.produto_monitorado ? "Monitoramento automático ativo." : "Monitoramento inativo. Selecione e envie um produto.");
+            status.classList.toggle("etiquetas-erro", Boolean(estado.erro_monitoramento));
+        } catch (erro) {
+            if (etiquetasOcupado) return;
+            const status = document.getElementById("lcd-monitoramento");
+            status.textContent = "Não foi possível consultar o monitoramento. Confira o Flask.";
+            status.classList.add("etiquetas-erro");
+        } finally { consultaLCD = false; }
+    }, 3000);
+    document.getElementById("lcd-form").addEventListener("submit", async evento => {
+        evento.preventDefault();
+        if (etiquetasOcupado) return;
+        const codigo = document.getElementById("lcd-produto").value;
+        const msg = document.getElementById("lcd-mensagem");
+        bloquearEtiquetas(true);
+        msg.classList.remove("etiquetas-erro");
+        msg.textContent = "Enviando ao ESP32...";
+        try {
+            const resposta = await enviarDados("/api/etiquetas/lcd", "POST", {codigo_barras: codigo});
+            if (resposta.confirmacao_dispositivo !== true) throw new Error("Envio não confirmado.");
+            mostrarUltimoLCD(resposta);
+            msg.textContent = "ESP32 confirmou o envio.";
+        } catch (erro) {
+            msg.textContent = erroEtiquetas(erro);
+            msg.classList.add("etiquetas-erro");
+            try { mostrarUltimoLCD(await buscarDados("/api/etiquetas/lcd")); } catch { mostrarUltimoLCD(null); }
+        } finally { bloquearEtiquetas(false); }
+    });
+    document.getElementById("etiquetas-limpar-fila").addEventListener("click", () => cancelarFilaEtiqueta());
+    document.getElementById("etiquetas-recarregar").addEventListener("click", () => carregarEtiquetas());
+    document.getElementById("etiquetas-form").addEventListener("submit", async evento => {
+        evento.preventDefault();
+        if (etiquetasOcupado) return;
+        const form = evento.currentTarget;
+        const dados = Object.fromEntries(new FormData(form));
+        bloquearEtiquetas(true);
+        try {
+            mensagemEtiquetas("Cadastrando etiqueta...");
+            await enviarDados("/api/etiquetas", "POST", dados);
+            form.reset();
+            mensagemEtiquetas("Etiqueta cadastrada. Envie a atualização inicial pela fila.");
+            await atualizarPainelEtiquetas();
+        } catch (erro) { mensagemEtiquetas(erroEtiquetas(erro), true); }
+        finally { bloquearEtiquetas(false); }
+    });
+}
+async function cancelarFilaEtiqueta(id = null) {
+    if (etiquetasOcupado) return;
+    const confirmou = await dpAbrirDialogo({titulo: id === null ? "Limpar fila" : "Remover atualização", mensagem: id === null ? "Cancelar todas as atualizações pendentes?" : "Cancelar esta atualização pendente?", tipo: "perigo", confirmar: true, textoConfirmar: "Confirmar"});
+    if (!confirmou || etiquetasOcupado) return;
+    bloquearEtiquetas(true);
+    try {
+        mensagemEtiquetas("Cancelando atualizações...");
+        const url = id === null ? "/api/etiquetas/pendentes/cancelar" : `/api/etiquetas/atualizacoes/${id}/cancelar`;
+        const resposta = await enviarDados(url, "POST", {});
+        if (!Number.isInteger(resposta.quantidade_canceladas)) throw new Error("Resposta de cancelamento inválida. Atualize a lista.");
+        mensagemEtiquetas(`${resposta.quantidade_canceladas} atualização(ões) cancelada(s).`);
+        try { await atualizarPainelEtiquetas(); } catch (erro) { mensagemEtiquetas("Cancelamento registrado. Recarregue a lista.", true); }
+    } catch (erro) { mensagemEtiquetas(erroEtiquetas(erro), true); }
+    finally { bloquearEtiquetas(false); }
+}
+async function carregarEtiquetas() {
+    if (etiquetasOcupado) return;
+    bloquearEtiquetas(true);
+    mensagemEtiquetas("Carregando etiquetas...");
+    try { await atualizarPainelEtiquetas(); mensagemEtiquetas(""); }
+    catch (erro) { mensagemEtiquetas(erroEtiquetas(erro), true); }
+    finally { bloquearEtiquetas(false); }
+}
+async function atualizarPainelEtiquetas() {
+    const [cadastro, fila, produtos, lcd] = await Promise.all([
+        buscarDados("/api/etiquetas"), buscarDados("/api/etiquetas/pendentes"), buscarDados("/api/produtos"), buscarDados("/api/etiquetas/lcd")
+    ]);
+    mostrarUltimoLCD(lcd);
+    const lcdSelect = document.getElementById("lcd-produto");
+    const lcdAnterior = lcdSelect.value;
+    lcdSelect.replaceChildren(new Option("Selecione um produto", ""));
+    for (const produto of obterLista(produtos)) lcdSelect.add(new Option(`${produto.nome} · ${formatarPreco(produto.preco_atual)}`, produto.codigo_barras));
+    if ([...lcdSelect.options].some(o => o.value === lcdAnterior)) lcdSelect.value = lcdAnterior;
+    const etiquetas = obterLista(cadastro, "etiquetas");
+    const pendentes = obterLista(fila, "atualizacoes").sort((a,b) => a.id_atualizacao - b.id_atualizacao);
+    atualizarTexto("etiquetas-total", etiquetas.length);
+    atualizarTexto("etiquetas-total-fila", pendentes.length);
+    atualizarTexto("etiquetas-total-confirmadas", etiquetas.filter(e => e.status === "atualizada_confirmada").length);
+    atualizarTexto("etiquetas-pendentes", pendentes.length);
+    const select = document.getElementById("etiquetas-produto");
+    const anterior = select.value;
+    select.replaceChildren(new Option("Selecione um produto", ""));
+    const vinculados = new Set(etiquetas.map(e => String(e.codigo_barras)));
+    for (const produto of obterLista(produtos)) {
+        if (!vinculados.has(String(produto.codigo_barras))) select.add(new Option(`${produto.nome} · ${produto.codigo_barras}`, produto.codigo_barras));
+    }
+    if ([...select.options].some(o => o.value === anterior)) select.value = anterior;
+    const lista = document.getElementById("etiquetas-cadastradas");
+    lista.replaceChildren();
+    if (!etiquetas.length) lista.textContent = "Nenhuma etiqueta cadastrada.";
+    for (const e of etiquetas) {
+        const linha = criarElemento("div", "etiquetas-registro");
+        const info = criarElemento("div");
+        info.append(criarElemento("strong", "", `${e.identificador} · ${e.nome_produto}`), criarElemento("div", "data-details", `${e.dispositivo} · ${e.tipo_display} · ${e.comunicacao_display}`));
+        const confirmado = e.status === "atualizada_confirmada";
+        const dados = criarElemento("div");
+        dados.append(criarElemento("span", `etiquetas-status ${confirmado ? "etiquetas-ok" : ""}`, confirmado ? "Envio anterior confirmado" : String(e.status || "Não confirmado").replaceAll("_", " ")), criarElemento("div", "data-details", e.ultima_atualizacao ? `Preço registrado: ${formatarPreco(e.preco_exibido)} · ${e.ultima_atualizacao}` : "Aguardando primeiro envio"));
+        linha.append(info, dados); lista.append(linha);
+    }
+    const destino = document.getElementById("etiquetas-lista");
+    destino.replaceChildren();
+    if (!pendentes.length) destino.textContent = "Nenhuma atualização pendente.";
+    const limpar = document.getElementById("etiquetas-limpar-fila");
+    limpar.dataset.bloqueado = String(!pendentes.length);
+    limpar.disabled = etiquetasOcupado || !pendentes.length;
+    const vistos = new Set();
+    for (const item of pendentes) {
+        const linha = criarElemento("div", "etiquetas-registro");
+        const info = criarElemento("div");
+        info.append(criarElemento("strong", "", `${item.identificador} · ${item.nome_produto}`), criarElemento("div", "data-details", `Novo preço: ${formatarPreco(item.novo_preco)} · Origem: ${item.origem} · ${item.data_hora}`));
+        const botao = criarElemento("button", "btn-primary", "Enviar ao ESP32");
+        botao.type = "button";
+        botao.dataset.bloqueado = String(vistos.has(item.id_etiqueta));
+        vistos.add(item.id_etiqueta);
+        if (botao.dataset.bloqueado === "true") botao.textContent = "Aguardando anterior";
+        botao.disabled = etiquetasOcupado || botao.dataset.bloqueado === "true";
+        botao.addEventListener("click", async () => {
+            if (etiquetasOcupado) return;
+            bloquearEtiquetas(true);
+            mensagemEtiquetas("Enviando preço e aguardando confirmação do ESP32...");
+            try {
+                const resposta = await enviarDados(`/api/etiquetas/atualizacoes/${item.id_atualizacao}/processar`, "POST", {});
+                if (resposta.confirmacao_dispositivo !== true) throw new Error("O servidor não confirmou o envio ao dispositivo.");
+                mensagemEtiquetas(`ESP32 confirmou o envio de ${formatarPreco(item.novo_preco)}.`);
+                try { await atualizarPainelEtiquetas(); } catch (erro) { mensagemEtiquetas("Envio confirmado, mas a lista não foi atualizada. Recarregue a lista.", true); botao.dataset.bloqueado = "true"; }
+            } catch (erro) { mensagemEtiquetas(erroEtiquetas(erro), true); }
+            finally { bloquearEtiquetas(false); }
+        });
+        const remover = criarElemento("button", "btn-secondary", "Remover da fila");
+        remover.type = "button";
+        remover.disabled = etiquetasOcupado;
+        remover.addEventListener("click", () => cancelarFilaEtiqueta(item.id_atualizacao));
+        const acoes = criarElemento("div");
+        acoes.append(botao, remover);
+        linha.append(info, acoes); destino.append(linha);
     }
 }
