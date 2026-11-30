@@ -1,3 +1,4 @@
+
 :root {
     --background: #edf5fc;
     --surface: #ffffff;
@@ -2007,6 +2008,8 @@ html[data-theme="dark"] .stock-low { color: #ffc183; }
 html[data-theme="dark"] :focus-visible { outline-color: #6cddf5; }
 
 
+
+/* Alternância de tema — cabeçalho */
 .topbar-actions { display:flex; align-items:center; gap:12px; margin-left:auto; }
 .theme-toggle { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:43px; padding:8px 14px; border:1px solid var(--border); border-radius:12px; background:var(--surface); color:var(--text); box-shadow:var(--shadow); cursor:pointer; font-weight:650; font-size:13px; transition:background .2s ease,border-color .2s ease; }
 .theme-toggle:hover { border-color:var(--primary); }
@@ -2014,10 +2017,13 @@ html[data-theme="dark"] :focus-visible { outline-color: #6cddf5; }
 .theme-toggle-icon { font-size:19px; line-height:1; }
 @media (max-width: 700px) { .topbar-actions { gap:8px; } .theme-toggle { padding:8px 10px; } .theme-toggle-label { display:none; } }
 
+
+/* Alternância automática do banner conforme o tema escolhido. */
 html:not([data-theme="dark"]) .dashboard-banner-escuro { display: none; }
 html[data-theme="dark"] .dashboard-banner-claro { display: none; }
 html[data-theme="dark"] .dashboard-banner-escuro { display: block; }
 
+/* Caixa Rápido e gráficos do Dashboard */
 .dashboard-grafico-filtros{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}
 .dashboard-grafico-filtros select{border:1px solid var(--border,#d6e0ed);border-radius:10px;padding:9px 12px;background:var(--surface,#fff);color:var(--text,#12345b)}
 #painel-produtos-mais-vendidos .chart-container{min-height:250px}
@@ -2032,6 +2038,7 @@ body.caixa-rapido #pdv-total{font-size:clamp(2rem,4vw,3rem);font-weight:800}
 body.caixa-rapido #pdv-finalizar{font-size:1.2rem;min-height:62px}
 @media(max-width:900px){body.caixa-rapido #caixa-view .pdv-layout{grid-template-columns:1fr}}
 
+/* Caixa Rápido: tela de operação destacada, sem alterar o carrinho */
 .pdv-modo-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 20px}
 #pdv-alternar-rapido{cursor:pointer;font-weight:700;border:2px solid #24c5dd;padding:12px 18px;border-radius:12px}
 #pdv-modo-indicador{font-size:.85rem;font-weight:700;padding:9px 13px;border-radius:999px;background:rgba(36,197,221,.12);color:var(--text,#12345b)}
@@ -2068,6 +2075,10 @@ body.caixa-rapido #pdv-finalizar{min-height:74px;font-size:1.3rem;font-weight:80
 .promo-aviso { border: 1px solid currentColor; border-radius: 8px; padding: 12px; }
 #promo-resultado .ia-indicadores strong { overflow-wrap: anywhere; }
 
+/* =========================================
+   PADRONIZAÇÃO GLOBAL DOS SELETORES
+========================================= */
+
 select {
     appearance: none !important;
     -webkit-appearance: none !important;
@@ -2086,3 +2097,21 @@ select {
 select:disabled {
     cursor: not-allowed;
 }
+/* Painel de etiquetas eletrônicas */
+.etiquetas-resumo { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin-bottom:18px; }
+.etiquetas-resumo .panel { display:grid; gap:8px; }
+.etiquetas-resumo span { color:var(--muted); font-size:13px; }
+.etiquetas-resumo strong { font-size:28px; color:var(--text); }
+.etiquetas-painel { margin-bottom:18px; }
+.etiquetas-campos { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-bottom:16px; }
+.etiquetas-registro { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:16px 0; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
+.etiquetas-registro:last-child { border-bottom:0; }
+.etiquetas-registro .btn-primary { flex-shrink:0; }
+.etiquetas-status { display:inline-block; padding:5px 10px; border:1px solid var(--border); border-radius:20px; font-size:12px; color:var(--text); }
+.etiquetas-ok { color:#137d53; border-color:#82c5a6; }
+.etiquetas-mensagem { color:var(--text); margin:12px 0; }
+.etiquetas-mensagem:empty { display:none; }
+.etiquetas-erro { color:#b42318; }
+html[data-theme="dark"] .etiquetas-ok { color:#7af0b7; }
+html[data-theme="dark"] .etiquetas-erro { color:#ffaaa4; }
+@media(max-width:700px) { .etiquetas-resumo,.etiquetas-campos { grid-template-columns:1fr; } .etiquetas-registro { flex-direction:column; align-items:flex-start; } }
