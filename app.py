@@ -3,6 +3,11 @@ from database import conectar, CAMINHO_BANCO
 from datetime import datetime
 from aprovacao_ia import aprovacao_ia, preparar_aprovacoes_ia
 import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
 
 from dynaprice_ia import (
     recalcular_preco,
@@ -980,6 +985,96 @@ def historico_precos(codigo_barras):
     finally:
         conexao.close()
 
+# LCD compartilhado: ultimo envio confirmado nesta instancia do Flask.
+ultimo_envio_lcd = None
+produto_monitorado_lcd = None
+erro_monitoramento_lcd = None
+
+
+def porta_lcd(identificador="ETQ-001"):
+    try:
+        config = json.loads((Path(__file__).resolve().parent / "config_etiquetas.json").read_text(encoding="utf-8-sig"))
+        porta = config["etiquetas"][identificador]["porta"].strip()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise ValueError("Confira a configuracao da etiqueta em config_etiquetas.json.")
+    if not (porta == "rfc2217://127.0.0.1:4000" or re.fullmatch(r"COM[1-9][0-9]*", porta, re.I)):
+        raise ValueError("Configure uma porta COM ou a porta local do Wokwi.")
+    return porta
+
+
+def estado_lcd():
+    return {"ultimo_envio": ultimo_envio_lcd, "produto_monitorado": produto_monitorado_lcd,
+            "erro_monitoramento": erro_monitoramento_lcd}
+
+
+def enviar_lcd(codigo=None, automatico=False):
+    global ultimo_envio_lcd, produto_monitorado_lcd, erro_monitoramento_lcd
+    conexao = conectar()
+    try:
+        conexao.execute("BEGIN IMMEDIATE")
+        if automatico:
+            codigo = produto_monitorado_lcd
+            if codigo is None:
+                return jsonify(estado_lcd())
+        produto = conexao.execute("SELECT nome, preco_atual FROM produtos WHERE codigo_barras = ? AND ativo = 1", (codigo,)).fetchone()
+        if produto is None:
+            if automatico:
+                produto_monitorado_lcd = None
+                erro_monitoramento_lcd = "Monitoramento encerrado: produto inativo ou inexistente."
+            return jsonify({"erro": "Produto ativo nao encontrado."}), 404
+        try:
+            porta = porta_lcd()
+            from etiqueta_esp32.enviar_preco_esp32 import DisplayESP32, formatar_nome, formatar_preco
+            nome = formatar_nome(produto["nome"])
+            preco = formatar_preco(produto["preco_atual"])
+            if not nome or len(preco) > 16:
+                raise ValueError("Nome ou preco incompatível com o LCD.")
+            if automatico and ultimo_envio_lcd and all(ultimo_envio_lcd.get(k) == v for k, v in (("codigo_barras", codigo), ("nome", nome), ("preco", preco))):
+                erro_monitoramento_lcd = None
+                return jsonify(estado_lcd())
+            ultimo_envio_lcd = None
+            with DisplayESP32(porta) as display:
+                display.enviar(produto["nome"], produto["preco_atual"])
+            ultimo_envio_lcd = {"codigo_barras": codigo, "nome": nome, "preco": preco, "data_hora": datetime.now().isoformat(sep=" ", timespec="seconds")}
+            produto_monitorado_lcd = codigo
+            erro_monitoramento_lcd = None
+            return jsonify({"confirmacao_dispositivo": True, **estado_lcd()})
+        except Exception as erro:
+            mensagem = str(erro) if isinstance(erro, ValueError) else "ESP32 sem confirmacao. Confira o Wokwi e encerre outros scripts seriais."
+            if automatico:
+                erro_monitoramento_lcd = mensagem
+            else:
+                produto_monitorado_lcd = None
+                erro_monitoramento_lcd = None
+            return jsonify({"erro": mensagem}), 503
+    finally:
+        conexao.rollback()
+        conexao.close()
+
+
+@app.route("/api/etiquetas/lcd", methods=["GET", "POST"])
+def lcd_compartilhado():
+    if request.method == "GET":
+        return jsonify(estado_lcd())
+    dados = request.get_json(silent=True)
+    if not isinstance(dados, dict) or not isinstance(dados.get("codigo_barras"), str):
+        return jsonify({"erro": "Selecione um produto."}), 400
+    return enviar_lcd(dados["codigo_barras"])
+
+
+def monitorar_lcd():
+    global erro_monitoramento_lcd
+    while True:
+        time.sleep(3)
+        if produto_monitorado_lcd is not None:
+            try:
+                with app.app_context():
+                    enviar_lcd(automatico=True)
+            except Exception:
+                erro_monitoramento_lcd = "Falha temporaria no monitoramento do LCD."
+                app.logger.exception("Falha no monitoramento LCD")
+
+
 # Rota para listar as etiquetas eletronicas
 @app.route("/api/etiquetas", methods=["GET"])
 def listar_etiquetas():
@@ -1112,12 +1207,17 @@ def cadastrar_etiqueta():
             dispositivo,
             tipo_display,
             comunicacao_display,
-            "cadastrada",
-            produto["preco_atual"],
-            datetime.now().isoformat(sep=" ", timespec="seconds")
+            "pendente_atualizacao",
+            0,
+            None
         ))
 
         id_etiqueta = cursor.lastrowid
+        conexao.execute("""
+            INSERT INTO atualizacoes_etiqueta
+                (id_etiqueta, id_produto, preco_anterior, novo_preco, origem, status)
+            VALUES (?, ?, 0, ?, 'cadastro', 'pendente')
+        """, (id_etiqueta, produto["id_produto"], produto["preco_atual"]))
         conexao.commit()
 
         etiqueta = conexao.execute("""
@@ -1178,7 +1278,7 @@ def listar_atualizacoes_pendentes():
                 ON ae.id_etiqueta = e.id_etiqueta
             JOIN produtos p
                 ON ae.id_produto = p.id_produto
-            WHERE ae.status = 'pendente'
+            WHERE LOWER(ae.status) = 'pendente'
             ORDER BY ae.data_hora ASC, ae.id_atualizacao ASC
         """).fetchall()
 
@@ -1205,6 +1305,40 @@ def listar_atualizacoes_pendentes():
         conexao.close()
 
 
+@app.route("/api/etiquetas/pendentes/cancelar", methods=["POST"])
+@app.route("/api/etiquetas/atualizacoes/<int:id_atualizacao>/cancelar", methods=["POST"])
+def cancelar_atualizacoes_etiqueta(id_atualizacao=None):
+    conexao = conectar()
+    try:
+        conexao.execute("BEGIN IMMEDIATE")
+        filtro = "LOWER(status) = 'pendente'"
+        parametros = ()
+        if id_atualizacao is not None:
+            filtro += " AND id_atualizacao = ?"
+            parametros = (id_atualizacao,)
+        linhas = conexao.execute("SELECT id_etiqueta FROM atualizacoes_etiqueta WHERE " + filtro, parametros).fetchall()
+        if id_atualizacao is not None and not linhas:
+            conexao.rollback()
+            return jsonify({"erro": "Atualização não está mais pendente."}), 409
+        conexao.execute("UPDATE atualizacoes_etiqueta SET status = 'cancelada' WHERE " + filtro, parametros)
+        for id_etiqueta in {linha[0] for linha in linhas}:
+            conexao.execute("""
+                UPDATE etiquetas SET status = 'atualizacao_cancelada'
+                WHERE id_etiqueta = ? AND NOT EXISTS (
+                    SELECT 1 FROM atualizacoes_etiqueta
+                    WHERE id_etiqueta = ? AND LOWER(status) = 'pendente'
+                )
+            """, (id_etiqueta, id_etiqueta))
+        conexao.commit()
+        return jsonify({"quantidade_canceladas": len(linhas), "mensagem": "Fila atualizada."})
+    except Exception:
+        conexao.rollback()
+        app.logger.exception("Erro ao cancelar atualizações")
+        return jsonify({"erro": "Não foi possível cancelar as atualizações."}), 500
+    finally:
+        conexao.close()
+
+
 # Rota para processar uma atualizacao pendente
 
 @app.route(
@@ -1212,6 +1346,7 @@ def listar_atualizacoes_pendentes():
     methods=["POST"]
 )
 def processar_atualizacao_etiqueta(id_atualizacao):
+    global ultimo_envio_lcd, produto_monitorado_lcd, erro_monitoramento_lcd
     conexao = conectar()
 
     try:
@@ -1223,8 +1358,10 @@ def processar_atualizacao_etiqueta(id_atualizacao):
                 ae.id_etiqueta,
                 ae.id_produto,
                 ae.novo_preco,
-                ae.status
+                ae.status, e.identificador, p.nome, p.ativo
             FROM atualizacoes_etiqueta ae
+            JOIN etiquetas e ON e.id_etiqueta = ae.id_etiqueta
+            JOIN produtos p ON p.id_produto = ae.id_produto
             WHERE ae.id_atualizacao = ?
         """, (id_atualizacao,)).fetchone()
 
@@ -1234,26 +1371,55 @@ def processar_atualizacao_etiqueta(id_atualizacao):
                 "erro": "Atualizacao nao encontrada."
             }), 404
 
-        if atualizacao["status"] != "pendente":
+        if atualizacao["status"].lower() != "pendente":
             conexao.rollback()
             return jsonify({
                 "erro": "A atualizacao nao esta pendente.",
                 "status_atual": atualizacao["status"]
             }), 409
 
+        try:
+            porta = porta_lcd(atualizacao["identificador"])
+        except ValueError as erro:
+            return jsonify({"erro": str(erro)}), 503
+        if not atualizacao["ativo"]:
+            return jsonify({"erro": "Produto inativo."}), 409
+        primeira = conexao.execute("""
+            SELECT id_atualizacao FROM atualizacoes_etiqueta
+            WHERE id_etiqueta = ? AND LOWER(status) = 'pendente'
+            ORDER BY id_atualizacao LIMIT 1
+        """, (atualizacao["id_etiqueta"],)).fetchone()
+        if primeira["id_atualizacao"] != id_atualizacao:
+            return jsonify({"erro": "Processe primeiro a atualizacao mais antiga desta etiqueta."}), 409
+        try:
+            from etiqueta_esp32.enviar_preco_esp32 import DisplayESP32, formatar_preco, formatar_nome
+            if len(formatar_preco(atualizacao["novo_preco"])) > 16 or not formatar_nome(atualizacao["nome"]):
+                return jsonify({"erro": "Nome ou preco incompatível com o LCD."}), 422
+            produto_monitorado_lcd = None
+            erro_monitoramento_lcd = None
+            ultimo_envio_lcd = None
+            with DisplayESP32(porta) as display:
+                display.enviar(atualizacao["nome"], atualizacao["novo_preco"])
+            ultimo_envio_lcd = {"nome": formatar_nome(atualizacao["nome"]), "preco": formatar_preco(atualizacao["novo_preco"]), "data_hora": datetime.now().isoformat(sep=" ", timespec="seconds")}
+        except Exception:
+            conexao.rollback()
+            app.logger.exception("Falha na comunicacao com ESP32")
+            return jsonify({"erro": "ESP32 sem confirmacao. Confira a porta e o dispositivo; tente novamente.",
+                            "confirmacao_dispositivo": False}), 503
+
         data_hora = datetime.now().isoformat(
             sep=" ",
             timespec="seconds"
         )
 
-        # Marca a atualizacao como processada em modo simulado.
+        # Registra a atualizacao somente apos confirmacao do ESP32.
         conexao.execute("""
             UPDATE atualizacoes_etiqueta
             SET status = ?
             WHERE id_atualizacao = ?
-              AND status = 'pendente'
+              AND LOWER(status) = 'pendente'
         """, (
-            "processada_simulada",
+            "processada_confirmada",
             id_atualizacao
         ))
 
@@ -1274,13 +1440,13 @@ def processar_atualizacao_etiqueta(id_atualizacao):
             SELECT COUNT(*)
             FROM atualizacoes_etiqueta
             WHERE id_etiqueta = ?
-              AND status = 'pendente'
+              AND LOWER(status) = 'pendente'
         """, (atualizacao["id_etiqueta"],)).fetchone()[0]
 
         if outras_pendentes:
             status_etiqueta = "pendente_atualizacao"
         else:
-            status_etiqueta = "atualizada_simulada"
+            status_etiqueta = "atualizada_confirmada"
 
         conexao.execute("""
             UPDATE etiquetas
@@ -1294,13 +1460,13 @@ def processar_atualizacao_etiqueta(id_atualizacao):
         conexao.commit()
 
         return jsonify({
-            "mensagem": "Atualizacao processada em modo simulado.",
+            "mensagem": "Atualizacao confirmada pelo ESP32.",
             "id_atualizacao": id_atualizacao,
             "id_etiqueta": atualizacao["id_etiqueta"],
             "novo_preco": atualizacao["novo_preco"],
-            "status": "processada_simulada",
+            "status": "processada_confirmada",
             "status_etiqueta": status_etiqueta,
-            "confirmacao_dispositivo": False,
+            "confirmacao_dispositivo": True,
             "data_processamento": data_hora
         }), 200
 
@@ -1444,4 +1610,5 @@ def listar_historico_ia():
         conexao.close()
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    threading.Thread(target=monitorar_lcd, daemon=True).start()
+    app.run(debug=True, use_reloader=False)
